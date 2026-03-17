@@ -1,0 +1,803 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getFirestore, collection, doc, setDoc, getDoc, 
+  onSnapshot, updateDoc, deleteDoc, addDoc, query 
+} from 'firebase/firestore';
+import { 
+  getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken 
+} from 'firebase/auth';
+import { 
+  ShoppingCart, Menu, X, Plus, Minus, Trash2, 
+  Settings, Clock, Truck, MapPin, ChevronRight, 
+  Store, LogIn, Save, PlusCircle, LayoutGrid
+} from 'lucide-react';
+
+// --- CONFIGURAÇÃO FIREBASE ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'acai-nectar-001';
+
+// --- PRODUTOS DE EXEMPLO (SEED DATA) ---
+const initialProducts = [
+  {
+    id: 'ex-1',
+    name: 'Açaí Tradicional 500ml',
+    price: 18.90,
+    category: 'Açaí Tradicional',
+    description: 'Açaí puro batido com xarope de guaraná. Acompanha 3 acompanhamentos grátis (Leite em pó, Granola e Banana).',
+    image: 'https://images.unsplash.com/photo-1590301157890-4810ed352733?auto=format&fit=crop&q=80&w=400'
+  },
+  {
+    id: 'ex-2',
+    name: 'Copo Néctar Supremo',
+    price: 28.50,
+    category: 'Açaí Premium',
+    description: 'Camadas generosas de Nutella, Leite Ninho, Morangos frescos, KitKat e um toque de Mel.',
+    image: 'https://images.unsplash.com/photo-1572490122747-3968b75cc699?auto=format&fit=crop&q=80&w=400'
+  },
+  {
+    id: 'ex-3',
+    name: 'Combo Galera (2 Copos 400ml)',
+    price: 45.00,
+    category: 'Combos',
+    description: 'Dois copos de 400ml completos com 4 adicionais cada. Perfeito para compartilhar a vibe!',
+    image: 'https://images.unsplash.com/photo-1563805042-7684c019e1cb?auto=format&fit=crop&q=80&w=400'
+  },
+  {
+    id: 'ex-4',
+    name: 'Suco Natural de Laranja',
+    price: 9.00,
+    category: 'Bebidas',
+    description: 'Suco da fruta geladinho, feito na hora (300ml).',
+    image: 'https://images.unsplash.com/photo-1613478223719-2ab802602423?auto=format&fit=crop&q=80&w=400'
+  },
+  {
+    id: 'ex-5',
+    name: 'Adicional de Whey Protein',
+    price: 5.50,
+    category: 'Adicionais',
+    description: 'Dose extra de proteína isolada para o seu pré ou pós treino.',
+    image: 'https://images.unsplash.com/photo-1593095191071-82b63de74e1e?auto=format&fit=crop&q=80&w=400'
+  }
+];
+
+// --- COMPONENTE PRINCIPAL ---
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [view, setView] = useState('home'); 
+  const [products, setProducts] = useState(initialProducts);
+  const [isLoading, setIsLoading] = useState(true);
+  const [settings, setSettings] = useState({
+    storeName: "AÇAÍ + NECTAR",
+    whatsapp: "5511942118975",
+    deliveryFee: 5.00,
+    deliveryTime: "30-50 min",
+    openTime: "10:00",
+    closeTime: "22:00",
+    categories: ["Açaí Tradicional", "Açaí Premium", "Combos", "Bebidas", "Adicionais"]
+  });
+  const [cart, setCart] = useState([]);
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [adminAuth, setAdminAuth] = useState(false);
+
+  // Auth Effect - Regra 3: Auth antes de queries
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Erro na autenticação:", err);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Data Sync Effect - Regra 1: Caminhos estritos e Regra 2: Sem queries complexas
+  useEffect(() => {
+    if (!user) return;
+
+    const productsRef = collection(db, 'artifacts', appId, 'public', 'data', 'products');
+    const settingsRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'config');
+
+    // Listener de Produtos
+    const unsubProducts = onSnapshot(productsRef, (snapshot) => {
+      const prodsFromDb = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      if (prodsFromDb.length > 0) {
+        setProducts(prodsFromDb);
+      } else {
+        setProducts(initialProducts);
+      }
+      setIsLoading(false);
+    }, (err) => {
+      console.error("Erro ao carregar produtos:", err);
+      setIsLoading(false);
+    });
+
+    // Listener de Configurações
+    const unsubSettings = onSnapshot(settingsRef, (snapshot) => {
+      if (snapshot.exists()) {
+        setSettings(prev => ({ ...prev, ...snapshot.data() }));
+      }
+    }, (err) => console.error("Erro ao carregar configurações:", err));
+
+    return () => {
+      unsubProducts();
+      unsubSettings();
+    };
+  }, [user]);
+
+  // Lógica de Loja Aberta
+  const isStoreOpen = useMemo(() => {
+    const now = new Date();
+    const currentTime = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
+    return currentTime >= settings.openTime && currentTime <= settings.closeTime;
+  }, [settings.openTime, settings.closeTime]);
+
+  // Funções do Carrinho
+  const addToCart = (product) => {
+    if (!isStoreOpen) return;
+    setCart(prev => {
+      const existing = prev.find(item => item.id === product.id);
+      if (existing) {
+        return prev.map(item => item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item);
+      }
+      return [...prev, { ...product, quantity: 1 }];
+    });
+  };
+
+  const updateQuantity = (id, delta) => {
+    setCart(prev => prev.map(item => {
+      if (item.id === id) {
+        const newQty = Math.max(0, item.quantity + delta);
+        return { ...item, quantity: newQty };
+      }
+      return item;
+    }).filter(item => item.quantity > 0));
+  };
+
+  const cartTotal = cart.reduce((acc, item) => acc + (item.price * item.quantity), 0);
+
+  const checkout = (formData) => {
+    const message = encodeURIComponent(
+      `*NOVO PEDIDO - ${settings.storeName}*\n\n` +
+      `*Cliente:* ${formData.name}\n` +
+      `*Endereço:* ${formData.address}\n` +
+      `*Pagamento:* ${formData.payment}\n\n` +
+      `*ITENS:*\n` +
+      cart.map(item => `• ${item.quantity}x ${item.name} (R$ ${(item.price * item.quantity).toFixed(2)})`).join('\n') +
+      `\n\n*Subtotal:* R$ ${cartTotal.toFixed(2)}` +
+      `\n*Taxa de Entrega:* R$ ${settings.deliveryFee.toFixed(2)}` +
+      `\n*TOTAL:* R$ ${(cartTotal + settings.deliveryFee).toFixed(2)}` +
+      `\n\n*Obs:* ${formData.obs || 'Nenhuma'}`
+    );
+    window.open(`https://wa.me/${settings.whatsapp}?text=${message}`);
+    setCart([]);
+    setIsCartOpen(false);
+  };
+
+  if (isLoading && !user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-purple-700"></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-purple-200">
+      {/* Header Fixo */}
+      <header className="fixed top-0 w-full z-40 bg-white/80 backdrop-blur-md border-b border-slate-100 px-4 h-16 flex items-center justify-between">
+        <div className="flex items-center gap-2 cursor-pointer" onClick={() => setView('home')}>
+          <div className="w-10 h-10 bg-gradient-to-br from-purple-700 to-orange-500 rounded-xl flex items-center justify-center text-white shadow-lg">
+            <Store size={24} />
+          </div>
+          <span className="font-black text-xl tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-purple-800 to-orange-600 uppercase">
+            {settings.storeName}
+          </span>
+        </div>
+        <div className="flex items-center gap-3">
+          <button 
+            onClick={() > setIsCartOpen(true)
+            className="relative p-2 bg-slate-100 rounded-full text-slate-700 active:scale-90 transition-transform"
+          >
+            <ShoppingCart size={22} />
+            {cart.length > 0 && (
+              <span className="absolute -top-1 -right-1 bg-orange-500 text-white text-[10px] font-bold w-5 h-5 flex items-center justify-center rounded-full border-2 border-white">
+                {cart.reduce((a, b) => a + b.quantity, 0)}
+              </span>
+            )}
+          </button>
+          <button onClick={() => setView('admin')} className="p-2 text-slate-400 hover:text-purple-600 transition-colors">
+            <Settings size={22} />
+          </button>
+        </div>
+      </header>
+
+      {/* Navegação de Telas */}
+      <main className="pt-16 pb-24">
+        {view === 'home' && (
+          <HomeScreen 
+            settings={settings} 
+            isStoreOpen={isStoreOpen} 
+            products={products}
+            onGoToShop={() => setView('shop')} 
+          />
+        )}
+        {view === 'shop' && (
+          <ShopScreen 
+            products={products} 
+            settings={settings} 
+            addToCart={addToCart} 
+            isStoreOpen={isStoreOpen}
+          />
+        )}
+        {view === 'admin' && (
+          <AdminScreen 
+            settings={settings} 
+            products={products}
+            auth={adminAuth}
+            onLogin={() => setAdminAuth(true)}
+            db={db}
+            appId={appId}
+            user={user}
+          />
+        )}
+      </main>
+
+      {/* Carrinho Overlay */}
+      {isCartOpen && (
+        <CartDrawer 
+          cart={cart} 
+          settings={settings} 
+          onClose={() => setIsCartOpen(false)} 
+          onUpdateQty={updateQuantity}
+          onCheckout={checkout}
+        />
+      )}
+
+      {/* Rodapé Mobile Fixo */}
+      {view !== 'admin' && (
+        <nav className="fixed bottom-0 w-full bg-white border-t border-slate-100 px-6 h-16 flex items-center justify-around z-30 shadow-[0_-4px_10px_rgba(0,0,0,0.05)]">
+          <button onClick={() => setView('home')} className={`flex flex-col items-center transition-colors ${view === 'home' ? 'text-purple-700' : 'text-slate-400'}`}>
+            <Store size={22} />
+            <span className="text-[10px] font-bold uppercase mt-1">Início</span>
+          </button>
+          <button onClick={() => setView('shop')} className={`flex flex-col items-center transition-colors ${view === 'shop' ? 'text-purple-700' : 'text-slate-400'}`}>
+            <LayoutGrid size={22} />
+            <span className="text-[10px] font-bold uppercase mt-1">Cardápio</span>
+          </button>
+          <button onClick={() => setIsCartOpen(true)} className="flex flex-col items-center text-slate-400">
+            <ShoppingCart size={22} />
+            <span className="text-[10px] font-bold uppercase mt-1">Pedido</span>
+          </button>
+        </nav>
+      )}
+    </div>
+  );
+}
+
+// --- SUB-TELAS ---
+
+function HomeScreen({ settings, isStoreOpen, onGoToShop, products }) {
+  return (
+    <div className="animate-fade-in">
+      <div className="relative h-[450px] bg-gradient-to-br from-purple-900 via-purple-800 to-orange-500 flex flex-col items-center justify-center text-center px-6 overflow-hidden">
+        <div className="absolute top-0 left-0 w-full h-full opacity-20 pointer-events-none">
+           <div className="absolute top-10 left-10 w-32 h-32 bg-white rounded-full blur-3xl animate-pulse"></div>
+           <div className="absolute bottom-10 right-10 w-48 h-48 bg-orange-400 rounded-full blur-3xl opacity-50"></div>
+        </div>
+        
+        <div className="z-10 animate-slide-up">
+          <div className="w-24 h-24 bg-white/20 backdrop-blur-md rounded-3xl mx-auto mb-6 flex items-center justify-center shadow-2xl border border-white/30 rotate-3">
+             <Store size={48} className="text-white" />
+          </div>
+          <h1 className="text-4xl font-black text-white mb-2 drop-shadow-md">{settings.storeName}</h1>
+          <p className="text-purple-100 font-medium mb-1 tracking-wide">Muito mais do que açaí, uma experiência</p>
+          <p className="text-orange-200 font-bold italic mb-8">“Sabor que conquista, vibe que vicia”</p>
+          
+          <div className="flex flex-col gap-3 w-full max-w-xs mx-auto">
+            <button 
+              onClick={onGoToShop}
+              className="bg-white text-purple-900 font-bold py-4 rounded-2xl shadow-xl active:scale-95 transition-all flex items-center justify-center gap-2"
+            >
+              Ver Cardápio <ChevronRight size={20} />
+            </button>
+            <button 
+              onClick={() => window.open(`https://wa.me/${settings.whatsapp}`)}
+              className="bg-green-500 text-white font-bold py-4 rounded-2xl shadow-xl active:scale-95 transition-all flex items-center justify-center gap-2"
+            >
+              Pedir no WhatsApp
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="px-6 -mt-8 relative z-20">
+        <div className="bg-white rounded-2xl shadow-xl p-4 flex justify-between items-center border border-slate-100">
+          <div className="flex items-center gap-3">
+            <div className={`w-3 h-3 rounded-full ${isStoreOpen ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`}></div>
+            <div>
+              <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Status</p>
+              <p className={`text-sm font-black ${isStoreOpen ? 'text-green-600' : 'text-red-600'}`}>
+                {isStoreOpen ? 'ABERTO AGORA' : 'FECHADO'}
+              </p>
+            </div>
+          </div>
+          <div className="h-10 w-[1px] bg-slate-100"></div>
+          <div className="text-right">
+            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Entrega</p>
+            <p className="text-sm font-black text-slate-700">{settings.deliveryTime}</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="p-6">
+        <h2 className="text-xl font-black text-slate-800 mb-4 flex items-center gap-2">
+          Destaques 🔥
+        </h2>
+        <div className="flex overflow-x-auto gap-4 pb-4 no-scrollbar">
+          {products.slice(0, 4).map((prod) => (
+            <div key={prod.id} className="min-w-[280px] bg-white rounded-3xl p-4 shadow-md border border-slate-100">
+              <div className="h-40 bg-slate-100 rounded-2xl mb-3 overflow-hidden">
+                <img src={prod.image || 'https://via.placeholder.com/400'} className="w-full h-full object-cover" alt={prod.name} />
+              </div>
+              <h3 className="font-bold text-slate-800">{prod.name}</h3>
+              <p className="text-xs text-slate-500 line-clamp-2 mt-1">{prod.description}</p>
+              <div className="flex justify-between items-center mt-3">
+                <span className="text-purple-700 font-black">R$ {parseFloat(prod.price).toFixed(2)}</span>
+                <button onClick={onGoToShop} className="bg-orange-500 text-white p-2 rounded-xl active:scale-90 shadow-lg shadow-orange-200">
+                  <Plus size={20} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ShopScreen({ products, settings, addToCart, isStoreOpen }) {
+  const [activeCategory, setActiveCategory] = useState(settings.categories[0]);
+
+  const filteredProducts = useMemo(() => 
+    products.filter(p => p.category === activeCategory),
+    [products, activeCategory]
+  );
+
+  return (
+    <div className="animate-fade-in px-4">
+      <div className="flex overflow-x-auto gap-2 py-4 no-scrollbar sticky top-16 bg-slate-50 z-30 -mx-4 px-4">
+        {settings.categories.map(cat => (
+          <button
+            key={cat}
+            onClick={() => setActiveCategory(cat)}
+            className={`whitespace-nowrap px-6 py-2 rounded-full font-bold text-sm transition-all shadow-sm ${
+              activeCategory === cat 
+              ? 'bg-purple-700 text-white shadow-purple-200' 
+              : 'bg-white text-slate-500 border border-slate-200'
+            }`}
+          >
+            {cat}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 mt-2">
+        {!isStoreOpen && (
+          <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-center gap-3 text-red-700 mb-2">
+            <Clock className="shrink-0" />
+            <p className="text-xs font-medium">Estamos fechados! Funcionamos das <b>{settings.openTime}</b> às <b>{settings.closeTime}</b>.</p>
+          </div>
+        )}
+
+        {filteredProducts.length === 0 ? (
+          <div className="text-center py-20 text-slate-400 italic">
+            Nenhum item nesta categoria.
+          </div>
+        ) : (
+          filteredProducts.map(prod => (
+            <div key={prod.id} className="bg-white rounded-3xl p-3 flex gap-4 shadow-sm border border-slate-100 hover:shadow-md transition-shadow">
+              <div className="w-24 h-24 bg-slate-100 rounded-2xl overflow-hidden shrink-0">
+                <img src={prod.image || 'https://via.placeholder.com/200'} className="w-full h-full object-cover" alt={prod.name} />
+              </div>
+              <div className="flex flex-col justify-between flex-1 py-1">
+                <div>
+                  <h3 className="font-black text-slate-800 leading-tight">{prod.name}</h3>
+                  <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">{prod.description}</p>
+                </div>
+                <div className="flex justify-between items-end">
+                  <span className="font-bold text-lg text-purple-700">R$ {parseFloat(prod.price).toFixed(2)}</span>
+                  <button 
+                    disabled={!isStoreOpen}
+                    onClick={() => addToCart(prod)}
+                    className={`flex items-center gap-1 px-4 py-2 rounded-xl font-bold text-xs transition-all ${
+                      isStoreOpen 
+                      ? 'bg-orange-500 text-white active:scale-95 shadow-lg shadow-orange-500/20' 
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                    }`}
+                  >
+                    <Plus size={14} /> ADICIONAR
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="h-12"></div>
+    </div>
+  );
+}
+
+function CartDrawer({ cart, settings, onClose, onUpdateQty, onCheckout }) {
+  const [step, setStep] = useState(1); 
+  const [form, setForm] = useState({ name: '', address: '', payment: 'Pix', obs: '' });
+  
+  const subtotal = cart.reduce((a, b) => a + (b.price * b.quantity), 0);
+  const total = subtotal + settings.deliveryFee;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm animate-fade-in">
+      <div className="bg-white w-full max-w-lg rounded-t-[40px] shadow-2xl animate-slide-up max-h-[95vh] flex flex-col">
+        <div className="p-6 flex justify-between items-center border-b border-slate-100">
+          <h2 className="text-xl font-black text-slate-800">
+            {step === 1 ? 'Meu Pedido' : 'Finalizar'}
+          </h2>
+          <button onClick={onClose} className="p-2 bg-slate-100 rounded-full text-slate-500">
+            <X size={20} />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-6">
+          {cart.length === 0 ? (
+            <div className="text-center py-20">
+              <div className="w-20 h-20 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4 text-slate-300">
+                <ShoppingCart size={40} />
+              </div>
+              <p className="text-slate-400 font-medium">O seu carrinho está vazio.</p>
+            </div>
+          ) : step === 1 ? (
+            <div className="space-y-4">
+              {cart.map(item => (
+                <div key={item.id} className="flex justify-between items-center bg-slate-50 p-3 rounded-2xl">
+                  <div className="flex-1">
+                    <p className="font-bold text-slate-800 leading-tight">{item.name}</p>
+                    <p className="text-xs text-purple-600 font-bold">R$ {parseFloat(item.price).toFixed(2)}</p>
+                  </div>
+                  <div className="flex items-center gap-3 bg-white p-1 rounded-xl shadow-sm border border-slate-200 ml-4">
+                    <button onClick={() => onUpdateQty(item.id, -1)} className="p-1.5 text-orange-500 active:scale-90 transition-transform"><Minus size={16} /></button>
+                    <span className="font-bold text-sm w-4 text-center">{item.quantity}</span>
+                    <button onClick={() => onUpdateQty(item.id, 1)} className="p-1.5 text-orange-500 active:scale-90 transition-transform"><Plus size={16} /></button>
+                  </div>
+                </div>
+              ))}
+              
+              <div className="pt-6 space-y-2">
+                <div className="flex justify-between text-sm text-slate-500">
+                  <span>Subtotal</span>
+                  <span>R$ {subtotal.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between text-sm text-slate-500">
+                  <span>Taxa de Entrega</span>
+                  <span>R$ {settings.deliveryFee.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between text-lg font-black text-slate-800 pt-2 border-t border-dashed border-slate-200">
+                  <span>Total</span>
+                  <span className="text-purple-700">R$ {total.toFixed(2)}</span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-black text-slate-400 uppercase mb-1">O seu Nome</label>
+                <input 
+                  type="text" 
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-sm focus:ring-2 ring-purple-500 outline-none"
+                  placeholder="Ex: João Silva"
+                  value={form.name}
+                  onChange={e => setForm({...form, name: e.target.value})}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-black text-slate-400 uppercase mb-1">Endereço de Entrega</label>
+                <textarea 
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-sm focus:ring-2 ring-purple-500 outline-none h-20"
+                  placeholder="Rua, Número, Bairro, Complemento..."
+                  value={form.address}
+                  onChange={e => setForm({...form, address: e.target.value})}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-black text-slate-400 uppercase mb-1">Forma de Pagamento</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {['Pix', 'Cartão', 'Dinheiro'].map(method => (
+                    <button 
+                      key={method}
+                      onClick={() => setForm({...form, payment: method})}
+                      className={`py-3 rounded-xl text-xs font-bold border transition-all ${
+                        form.payment === method 
+                        ? 'bg-purple-700 text-white border-purple-700 shadow-md' 
+                        : 'bg-white text-slate-500 border-slate-200'
+                      }`}
+                    >
+                      {method}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-black text-slate-400 uppercase mb-1">Observações</label>
+                <input 
+                  type="text" 
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-sm focus:ring-2 ring-purple-500 outline-none"
+                  placeholder="Ex: Sem granola, troco para 50..."
+                  value={form.obs}
+                  onChange={e => setForm({...form, obs: e.target.value})}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="p-6 border-t border-slate-100">
+          {cart.length > 0 && (
+            <button 
+              onClick={() => step === 1 ? setStep(2) : onCheckout(form)}
+              disabled={step === 2 && (!form.name || !form.address)}
+              className="w-full bg-gradient-to-r from-purple-700 to-orange-500 text-white py-4 rounded-2xl font-black shadow-xl active:scale-95 transition-all disabled:opacity-50 disabled:grayscale"
+            >
+              {step === 1 ? 'PROSSEGUIR' : 'FINALIZAR NO WHATSAPP'}
+            </button>
+          )}
+          {step === 2 && (
+             <button onClick={() => setStep(1)} className="w-full mt-2 text-slate-400 font-bold text-xs uppercase p-2 hover:text-purple-600 transition-colors">
+               Voltar para o carrinho
+             </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AdminScreen({ settings, products, auth, onLogin, db, appId, user }) {
+  const [password, setPassword] = useState('');
+  const [editTab, setEditTab] = useState('products'); 
+  const [editingProduct, setEditingProduct] = useState(null);
+  
+  const handleAuth = () => {
+    // Senha padrão conforme solicitado anteriormente
+    if (password === 'açainectar') onLogin();
+  };
+
+  const saveSettings = async (newSettings) => {
+    if (!user) return;
+    const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'config');
+    await setDoc(docRef, newSettings);
+  };
+
+  const handleProductSave = async (e) => {
+    e.preventDefault();
+    if (!user) return;
+
+    const formData = new FormData(e.target);
+    const prodData = {
+      name: formData.get('name'),
+      price: parseFloat(formData.get('price')),
+      category: formData.get('category'),
+      description: formData.get('description'),
+      image: formData.get('image') || ''
+    };
+
+    try {
+      if (editingProduct?.id && !editingProduct.id.startsWith('ex-')) {
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'products', editingProduct.id), prodData);
+      } else {
+        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'products'), prodData);
+      }
+      setEditingProduct(null);
+    } catch (err) {
+      console.error("Erro ao guardar produto:", err);
+    }
+  };
+
+  const deleteProduct = async (id) => {
+    if (!user) return;
+    if (id.startsWith('ex-')) {
+       return;
+    }
+    if (confirm("Deseja realmente eliminar este item?")) {
+      await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'products', id));
+    }
+  };
+
+  if (!auth) {
+    return (
+      <div className="flex flex-col items-center justify-center p-10 mt-10 animate-fade-in">
+        <div className="w-16 h-16 bg-purple-100 rounded-2xl flex items-center justify-center text-purple-600 mb-6">
+          <LogIn size={32} />
+        </div>
+        <h2 className="text-xl font-black mb-6">Administração</h2>
+        <div className="w-full max-w-xs">
+          <input 
+            type="password" 
+            placeholder="Palavra-passe" 
+            className="w-full bg-white border border-slate-200 rounded-xl p-4 mb-4 text-center outline-none ring-2 ring-transparent focus:ring-purple-500 transition-all"
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+            onKeyPress={(e) => e.key === 'Enter' && handleAuth()}
+          />
+          <button 
+            onClick={handleAuth}
+            className="w-full bg-purple-700 text-white font-black py-4 rounded-xl shadow-lg active:scale-95 transition-all"
+          >
+            ENTRAR
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-6 animate-fade-in">
+      <div className="flex justify-between items-center mb-6">
+        <h2 className="text-2xl font-black text-slate-800">Painel Admin</h2>
+        <div className="flex bg-slate-100 p-1 rounded-xl">
+          <button 
+            onClick={() => setEditTab('products')} 
+            className={`px-4 py-2 rounded-lg text-[10px] font-black transition-all ${editTab === 'products' ? 'bg-white shadow-sm text-purple-700' : 'text-slate-400'}`}
+          >
+            ITENS
+          </button>
+          <button 
+            onClick={() => setEditTab('config')} 
+            className={`px-4 py-2 rounded-lg text-[10px] font-black transition-all ${editTab === 'config' ? 'bg-white shadow-sm text-purple-700' : 'text-slate-400'}`}
+          >
+            CONFIG
+          </button>
+        </div>
+      </div>
+
+      {editTab === 'products' ? (
+        <div className="space-y-6">
+          <button 
+            onClick={() => setEditingProduct({ name: '', price: 0, category: settings.categories[0], description: '', image: '' })}
+            className="w-full border-2 border-dashed border-slate-200 text-slate-400 py-6 rounded-3xl flex flex-col items-center gap-2 hover:border-purple-300 hover:text-purple-500 transition-all"
+          >
+            <PlusCircle size={32} />
+            <span className="font-bold uppercase text-[10px]">Novo Produto</span>
+          </button>
+
+          {editingProduct && (
+            <div className="fixed inset-0 z-50 bg-white p-6 overflow-y-auto animate-fade-in">
+              <div className="flex justify-between items-center mb-6">
+                <h3 className="text-xl font-black">Editor de Item</h3>
+                <button onClick={() => setEditingProduct(null)} className="p-2 bg-slate-100 rounded-full"><X /></button>
+              </div>
+              <form onSubmit={handleProductSave} className="space-y-4 pb-10">
+                <div>
+                  <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Nome</label>
+                  <input name="name" defaultValue={editingProduct.name} className="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl" required />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Preço (R$)</label>
+                    <input name="price" type="number" step="0.01" defaultValue={editingProduct.price} className="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl" required />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Categoria</label>
+                    <select name="category" defaultValue={editingProduct.category} className="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl">
+                      {settings.categories.map(c => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Link da Imagem</label>
+                  <input name="image" defaultValue={editingProduct.image} placeholder="https://..." className="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl" />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-slate-400 uppercase block mb-1">Descrição</label>
+                  <textarea name="description" defaultValue={editingProduct.description} className="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl h-24" />
+                </div>
+                <button type="submit" className="w-full bg-purple-700 text-white font-black py-5 rounded-2xl shadow-xl flex items-center justify-center gap-2 active:scale-95 transition-transform">
+                  <Save size={20} /> GUARDAR MUDANÇAS
+                </button>
+              </form>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {products.map(p => (
+              <div key={p.id} className="bg-white p-4 rounded-3xl border border-slate-100 flex items-center justify-between shadow-sm">
+                <div className="flex items-center gap-4">
+                  <div className="w-12 h-12 bg-slate-100 rounded-xl overflow-hidden shadow-inner">
+                    <img src={p.image || 'https://via.placeholder.com/100'} className="w-full h-full object-cover" />
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-sm text-slate-700">{p.name} {p.id.startsWith('ex-') && <span className="text-[8px] bg-slate-100 text-slate-400 px-1.5 py-0.5 rounded ml-1 font-black">EX</span>}</h4>
+                    <p className="text-xs text-purple-600 font-bold">R$ {parseFloat(p.price).toFixed(2)}</p>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={() => setEditingProduct(p)} className="p-2 text-blue-500 bg-blue-50 rounded-lg active:scale-90 transition-transform"><Settings size={18} /></button>
+                  {!p.id.startsWith('ex-') && <button onClick={() => deleteProduct(p.id)} className="p-2 text-red-500 bg-red-50 rounded-lg active:scale-90 transition-transform"><Trash2 size={18} /></button>}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="bg-white p-6 rounded-[32px] border border-slate-100 space-y-6 shadow-sm">
+          <div className="space-y-4">
+             <h3 className="font-black text-slate-800 flex items-center gap-2"><Clock size={20} /> Horários</h3>
+             <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase">Abertura</label>
+                  <input type="time" value={settings.openTime} onChange={e => saveSettings({...settings, openTime: e.target.value})} className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl outline-none focus:ring-2 ring-purple-100" />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase">Fecho</label>
+                  <input type="time" value={settings.closeTime} onChange={e => saveSettings({...settings, closeTime: e.target.value})} className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl outline-none focus:ring-2 ring-purple-100" />
+                </div>
+             </div>
+          </div>
+
+          <div className="space-y-4 pt-4 border-t border-slate-100">
+             <h3 className="font-black text-slate-800 flex items-center gap-2"><Truck size={20} /> Entrega</h3>
+             <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase">Taxa (R$)</label>
+                  <input type="number" value={settings.deliveryFee} onChange={e => saveSettings({...settings, deliveryFee: parseFloat(e.target.value)})} className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl outline-none focus:ring-2 ring-purple-100" />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase">Tempo Médio</label>
+                  <input type="text" value={settings.deliveryTime} onChange={e => saveSettings({...settings, deliveryTime: e.target.value})} className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl outline-none focus:ring-2 ring-purple-100" />
+                </div>
+             </div>
+          </div>
+
+          <div className="space-y-4 pt-4 border-t border-slate-100">
+             <h3 className="font-black text-slate-800 flex items-center gap-2"><MapPin size={20} /> Contacto</h3>
+             <div>
+                <label className="text-[10px] font-bold text-slate-400 uppercase">WhatsApp (DDI + DDD + Num)</label>
+                <input type="text" value={settings.whatsapp} onChange={e => saveSettings({...settings, whatsapp: e.target.value})} className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl outline-none focus:ring-2 ring-purple-100" />
+             </div>
+          </div>
+          
+          <div className="p-4 bg-purple-50 rounded-2xl border border-purple-100">
+            <p className="text-[10px] text-purple-700 font-bold uppercase tracking-tight">Sincronização Ativa</p>
+            <p className="text-[10px] text-purple-600 mt-1">Todas as alterações são guardadas automaticamente na nuvem.</p>
+          </div>
+        </div>
+      )}
+      <div className="h-24"></div>
+    </div>
+  );
+}
+
+// --- ESTILOS ADICIONAIS ---
+const styleTag = document.createElement('style');
+styleTag.innerHTML = `
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes slide-up { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+  .animate-fade-in { animation: fade-in 0.4s ease-out; }
+  .animate-slide-up { animation: slide-up 0.5s cubic-bezier(0.16, 1, 0.3, 1); }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  input, button, textarea { -webkit-tap-highlight-color: transparent; }
+`;
+document.head.appendChild(styleTag);
